@@ -554,6 +554,8 @@ foreach ($analysis->getChannels() as $channelName => $channelData) {
 
 Retrieves the last error message from a specific log channel. By default, returns only the error message without the stack trace.
 
+> **Security:** Log entries, especially with `$withStackTrace = true`, can contain secrets, personal data, file paths and SQL. Never return the result in an HTTP response or render it in a view. Use it in the console, in tinker or in alerts sent to private channels only.
+
 **Parameters:**
 - `$channel` (string, default: `'stack'`) - The log channel name to check
 - `$withStackTrace` (bool, default: `false`) - If `true`, returns the full error entry including stack trace
@@ -597,6 +599,8 @@ if ($fullError) {
 #### `getLastRecord(string $channel = 'stack', bool $withStackTrace = false): ?string`
 
 Retrieves the last log record from a specific channel, regardless of log level (ERROR, INFO, WARNING, etc.). Useful for getting the most recent log entry of any type.
+
+> **Security:** Log entries, especially with `$withStackTrace = true`, can contain secrets, personal data, file paths and SQL. Never return the result in an HTTP response or render it in a view. Use it in the console, in tinker or in alerts sent to private channels only.
 
 **Parameters:**
 - `$channel` (string, default: `'stack'`) - The log channel name to check

@@ -137,6 +137,9 @@ class LaraLogsToolkit
     /**
      * Get the last error message from a specific channel
      *
+     * Log content can hold secrets, personal data, file paths and SQL. Never return it in an
+     * HTTP response or render it in a view; use it in the console, tinker or private alerts only.
+     *
      * @param string $channel Channel name (default: 'stack')
      * @param bool $withStackTrace If true, returns error with stack trace
      * @return string|null The last error message or null if no error found
@@ -145,14 +148,8 @@ class LaraLogsToolkit
     {
         try {
             $logger = Log::channel($channel);
-            $logReader = new LogReader();
-            $content = $logReader->setLogger($logger)->getLogContent();
 
-            if ($content === null) {
-                return null;
-            }
-
-            return $logReader->extractLastLogEntry($content, 'ERROR', $withStackTrace);
+            return (new LogReader())->setLogger($logger)->getLastLogEntry('ERROR', $withStackTrace);
         } catch (\Exception $e) {
             return null;
         }
@@ -160,6 +157,9 @@ class LaraLogsToolkit
 
     /**
      * Get the last log record from a specific channel (any log level)
+     *
+     * Log content can hold secrets, personal data, file paths and SQL. Never return it in an
+     * HTTP response or render it in a view; use it in the console, tinker or private alerts only.
      *
      * @param string $channel Channel name (default: 'stack')
      * @param bool $withStackTrace If true, returns record with stack trace
@@ -169,14 +169,8 @@ class LaraLogsToolkit
     {
         try {
             $logger = Log::channel($channel);
-            $logReader = new LogReader();
-            $content = $logReader->setLogger($logger)->getLogContent();
 
-            if ($content === null) {
-                return null;
-            }
-
-            return $logReader->extractLastRecord($content, $withStackTrace);
+            return (new LogReader())->setLogger($logger)->getLastRecord($withStackTrace);
         } catch (\Exception $e) {
             return null;
         }

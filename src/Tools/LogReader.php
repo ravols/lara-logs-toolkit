@@ -7,6 +7,8 @@ use Psr\Log\LoggerInterface;
 
 class LogReader
 {
+    private const RECORD_HEADER_PATTERN = '/^\[.*?\]\s+\w+\.(ERROR|INFO|WARNING|CRITICAL|ALERT|EMERGENCY|DEBUG|NOTICE):/';
+
     protected LoggerInterface $logger;
 
     public function setLogger(LoggerInterface $logger): self
@@ -18,6 +20,8 @@ class LogReader
 
     /**
      * Get the log file content
+     *
+     * @deprecated Loads the whole file into memory. Use getLastLogEntry() or getLastRecord(), which stream the file.
      *
      * @return string|null Log file content or null if file not found
      */
@@ -40,6 +44,35 @@ class LogReader
     }
 
     /**
+     * Get the last log entry of a specific level from the log file.
+     * The file is streamed line by line, so only one entry is held in memory.
+     *
+     * @param string $level Log level (ERROR, INFO, WARNING, etc.)
+     * @param bool $withStackTrace If true, includes stack trace
+     * @return string|null The last log entry or null
+     */
+    public function getLastLogEntry(string $level, bool $withStackTrace = false): ?string
+    {
+        $lines = $this->streamLogLines();
+
+        return $lines === null ? null : $this->findLastEntry($lines, strtoupper($level), $withStackTrace);
+    }
+
+    /**
+     * Get the last log entry of any level from the log file.
+     * The file is streamed line by line, so only one entry is held in memory.
+     *
+     * @param bool $withStackTrace If true, includes stack trace
+     * @return string|null The last log entry or null
+     */
+    public function getLastRecord(bool $withStackTrace = false): ?string
+    {
+        $lines = $this->streamLogLines();
+
+        return $lines === null ? null : $this->findLastEntry($lines, null, $withStackTrace);
+    }
+
+    /**
      * Extract the last log entry of a specific level
      *
      * @param string $content Log file content
@@ -49,35 +82,7 @@ class LogReader
      */
     public function extractLastLogEntry(string $content, string $level, bool $withStackTrace = false): ?string
     {
-        $lines = explode("\n", $content);
-        $startIndex = null;
-
-        $levelPattern = strtoupper($level);
-        $pattern = '/\[.*?\]\s+\w+\.' . preg_quote($levelPattern, '/') . ':/';
-
-        for ($i = count($lines) - 1; $i >= 0; $i--) {
-            if (preg_match($pattern, $lines[$i])) {
-                $startIndex = $i;
-
-                break;
-            }
-        }
-
-        if ($startIndex === null) {
-            return null;
-        }
-
-        if ($withStackTrace) {
-            $endIndex = $this->findLogEntryEndIndex($lines, $startIndex);
-            $logLines = array_slice($lines, $startIndex, ($endIndex - $startIndex + 1));
-
-            return trim(implode("\n", $logLines));
-        }
-
-        $logLine = $lines[$startIndex];
-        $logMessage = $this->extractLogMessage($logLine, $levelPattern);
-
-        return $logMessage;
+        return $this->findLastEntry(explode("\n", $content), strtoupper($level), $withStackTrace);
     }
 
     /**
@@ -89,34 +94,73 @@ class LogReader
      */
     public function extractLastRecord(string $content, bool $withStackTrace = false): ?string
     {
-        $lines = explode("\n", $content);
-        $startIndex = null;
+        return $this->findLastEntry(explode("\n", $content), null, $withStackTrace);
+    }
 
-        $pattern = '/\[.*?\]\s+\w+\.(ERROR|INFO|WARNING|CRITICAL|ALERT|EMERGENCY|DEBUG|NOTICE):/';
+    protected function streamLogLines(): ?\SplFileObject
+    {
+        $logFilePath = (new LogAnalyser())->setLogger($this->logger)->getLogFilePath();
 
-        for ($i = count($lines) - 1; $i >= 0; $i--) {
-            if (preg_match($pattern, $lines[$i])) {
-                $startIndex = $i;
-
-                break;
-            }
-        }
-
-        if ($startIndex === null) {
+        if ($logFilePath === null || ! is_file($logFilePath) || ! is_readable($logFilePath)) {
             return null;
         }
 
-        if ($withStackTrace) {
-            $endIndex = $this->findLogEntryEndIndex($lines, $startIndex);
-            $logLines = array_slice($lines, $startIndex, ($endIndex - $startIndex + 1));
+        $file = new \SplFileObject($logFilePath);
+        $file->setFlags(\SplFileObject::DROP_NEW_LINE);
 
-            return trim(implode("\n", $logLines));
+        return $file;
+    }
+
+    /**
+     * Walk the lines once, keeping only the latest matching entry: its first line plus,
+     * when a stack trace is wanted, the lines after it up to the next record header
+     * (an entry never extends past one).
+     *
+     * @param iterable<string> $lines Log file lines
+     * @param string|null $level Upper-case log level, or null for any level
+     * @param bool $withStackTrace If true, includes stack trace
+     * @return string|null The last log entry or null
+     */
+    protected function findLastEntry(iterable $lines, ?string $level, bool $withStackTrace): ?string
+    {
+        $levelPattern = $level !== null ? preg_quote($level, '/') : '(ERROR|INFO|WARNING|CRITICAL|ALERT|EMERGENCY|DEBUG|NOTICE)';
+        $pattern = '/\[.*?\]\s+\w+\.' . $levelPattern . ':/';
+
+        $entry = null;
+        $collecting = false;
+
+        foreach ($lines as $line) {
+            if (preg_match($pattern, $line)) {
+                $entry = [$line];
+                $collecting = $withStackTrace;
+
+                continue;
+            }
+
+            if (! $collecting) {
+                continue;
+            }
+
+            if (preg_match(self::RECORD_HEADER_PATTERN, $line)) {
+                $collecting = false;
+
+                continue;
+            }
+
+            $entry[] = $line;
         }
 
-        $logLine = $lines[$startIndex];
-        $logMessage = $this->extractLogMessage($logLine);
+        if ($entry === null) {
+            return null;
+        }
 
-        return $logMessage;
+        if (! $withStackTrace) {
+            return $this->extractLogMessage($entry[0], $level);
+        }
+
+        $endIndex = $this->findLogEntryEndIndex($entry, 0);
+
+        return trim(implode("\n", array_slice($entry, 0, $endIndex + 1)));
     }
 
     /**
@@ -152,7 +196,7 @@ class LogReader
                     continue;
                 }
 
-                if (Str::isEmpty($trimmedLine)) {
+                if ($trimmedLine === '') {
                     $consecutiveEmptyLines++;
                     if ($consecutiveEmptyLines >= 2) {
                         break;
@@ -161,18 +205,18 @@ class LogReader
                     continue;
                 }
 
-                if (Str::match('/^\[.*?\]\s+\w+\.(ERROR|INFO|WARNING|CRITICAL|ALERT|EMERGENCY|DEBUG|NOTICE):/', $line)) {
+                if (Str::match(self::RECORD_HEADER_PATTERN, $line)) {
                     break;
                 }
 
                 $endIndex = $i;
                 $consecutiveEmptyLines = 0;
             } else {
-                if (Str::match('/^\[.*?\]\s+\w+\.(ERROR|INFO|WARNING|CRITICAL|ALERT|EMERGENCY|DEBUG|NOTICE):/', $line)) {
+                if (Str::match(self::RECORD_HEADER_PATTERN, $line)) {
                     break;
                 }
 
-                if (! Str::isEmpty($trimmedLine)) {
+                if ($trimmedLine !== '') {
                     $endIndex = $i;
                 }
             }

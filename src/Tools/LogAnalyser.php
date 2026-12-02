@@ -37,20 +37,20 @@ class LogAnalyser
                 continue;
             }
 
-            $content = $this->readLogFile($url);
+            $filePath = $this->urlToFilePath($url);
 
-            if ($content === false || empty($content)) {
-                $latestFile = $this->findLatestLogFile($url);
-                if ($latestFile !== null) {
-                    $content = $this->readLogFile($latestFile);
-                }
+            if (! $this->hasContent($filePath)) {
+                $filePath = $this->findLatestLogFile($url);
             }
 
-            if ($content === false || empty($content)) {
+            if ($filePath === null || ! $this->hasContent($filePath)) {
                 continue;
             }
 
-            $this->countLogLevels($content);
+            // Stream line by line so large log files are never loaded into memory at once.
+            foreach (new \SplFileObject($filePath) as $line) {
+                $this->countLogLevels($line);
+            }
         }
 
         return LogCountsData::fromArray($this->logCounts);
@@ -148,15 +148,11 @@ class LogAnalyser
         return null;
     }
 
-    protected function readLogFile(string $url): string|false
+    protected function hasContent(string $filePath): bool
     {
-        $filePath = $this->urlToFilePath($url);
+        clearstatcache(true, $filePath);
 
-        if (! file_exists($filePath)) {
-            return false;
-        }
-
-        return file_get_contents($filePath);
+        return is_file($filePath) && is_readable($filePath) && filesize($filePath) > 0;
     }
 
     protected function urlToFilePath(string $url): string
