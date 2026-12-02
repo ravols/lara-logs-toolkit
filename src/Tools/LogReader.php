@@ -7,8 +7,6 @@ use Psr\Log\LoggerInterface;
 
 class LogReader
 {
-    private const RECORD_HEADER_PATTERN = '/^\[.*?\]\s+\w+\.(ERROR|INFO|WARNING|CRITICAL|ALERT|EMERGENCY|DEBUG|NOTICE):/';
-
     protected LoggerInterface $logger;
 
     public function setLogger(LoggerInterface $logger): self
@@ -123,31 +121,26 @@ class LogReader
      */
     protected function findLastEntry(iterable $lines, ?string $level, bool $withStackTrace): ?string
     {
-        $levelPattern = $level !== null ? preg_quote($level, '/') : '(ERROR|INFO|WARNING|CRITICAL|ALERT|EMERGENCY|DEBUG|NOTICE)';
-        $pattern = '/\[.*?\]\s+\w+\.' . $levelPattern . ':/';
-
         $entry = null;
         $collecting = false;
 
         foreach ($lines as $line) {
-            if (preg_match($pattern, $line)) {
+            if (! $this->isRecordHeader($line, $matches)) {
+                if ($collecting) {
+                    $entry[] = $line;
+                }
+
+                continue;
+            }
+
+            if ($level === null || $matches[1] === $level) {
                 $entry = [$line];
                 $collecting = $withStackTrace;
 
                 continue;
             }
 
-            if (! $collecting) {
-                continue;
-            }
-
-            if (preg_match(self::RECORD_HEADER_PATTERN, $line)) {
-                $collecting = false;
-
-                continue;
-            }
-
-            $entry[] = $line;
+            $collecting = false;
         }
 
         if ($entry === null) {
@@ -205,14 +198,14 @@ class LogReader
                     continue;
                 }
 
-                if (Str::match(self::RECORD_HEADER_PATTERN, $line)) {
+                if ($this->isRecordHeader($line)) {
                     break;
                 }
 
                 $endIndex = $i;
                 $consecutiveEmptyLines = 0;
             } else {
-                if (Str::match(self::RECORD_HEADER_PATTERN, $line)) {
+                if ($this->isRecordHeader($line)) {
                     break;
                 }
 
@@ -226,6 +219,16 @@ class LogReader
     }
 
     /**
+     * Whether the line starts a log record. Level names inside a message do not count.
+     *
+     * @param array<int, string>|null $matches Filled with the level (1) and message (2)
+     */
+    protected function isRecordHeader(string $line, ?array &$matches = null): bool
+    {
+        return preg_match(LogAnalyser::RECORD_HEADER_PATTERN, $line, $matches) === 1;
+    }
+
+    /**
      * Extract log message from a log line
      *
      * @param string $line Log line
@@ -234,16 +237,11 @@ class LogReader
      */
     protected function extractLogMessage(string $line, ?string $level = null): ?string
     {
-        $levelPattern = $level !== null ? preg_quote($level, '/') : '(?:ERROR|INFO|WARNING|CRITICAL|ALERT|EMERGENCY|DEBUG|NOTICE)';
-        $pattern = '/\[.*?\]\s+\w+\.' . $levelPattern . ':\s*(.+)/';
-
-        $message = Str::match($pattern, $line);
-
-        if ($message === null) {
+        if (! $this->isRecordHeader($line, $matches) || ($level !== null && $matches[1] !== strtoupper($level))) {
             return null;
         }
 
-        $message = trim($message);
+        $message = trim($matches[2]);
 
         return Str::contains($message, '{"exception"')
             ? trim(Str::before($message, '{"exception"'))

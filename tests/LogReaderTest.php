@@ -83,3 +83,24 @@ it('analyzes and reads a large log file without loading it into memory', functio
         ->and($lastError)->toBe('Final error')
         ->and($peakGrowth)->toBeLessThan(2 * 1024 * 1024);
 });
+
+it('does not count level names that appear inside logged text', function (): void {
+    Log::channel('single')->info('GET /reports.ERROR?x=1 [2026-12-02 10:00:00] production.ERROR: forged');
+    Log::channel('single')->warning('User typed .CRITICAL and .ERROR');
+
+    $analysis = $this->toolkit->getLogAnalysis(Log::channel('single'));
+
+    expect($analysis->getTotal())->toBe(2)
+        ->and($analysis->info)->toBe(1)
+        ->and($analysis->warning)->toBe(1)
+        ->and($analysis->error)->toBe(0)
+        ->and($analysis->critical)->toBe(0)
+        ->and($this->toolkit->getLastError('single'))->toBeNull();
+});
+
+it('recognises records from environments with a hyphen in their name', function (): void {
+    file_put_contents($this->logFile, "[2026-12-02 10:00:00] staging-eu.ERROR: Hyphenated env\n");
+
+    expect($this->toolkit->getLogAnalysis(Log::channel('single'))->error)->toBe(1)
+        ->and($this->toolkit->getLastError('single'))->toBe('Hyphenated env');
+});

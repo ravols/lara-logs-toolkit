@@ -2,11 +2,19 @@
 
 namespace Ravols\LaraLogsToolkit\Tools;
 
+use Monolog\Handler\RotatingFileHandler;
 use Psr\Log\LoggerInterface;
 use Ravols\LaraLogsToolkit\Data\LogCountsData;
 
 class LogAnalyser
 {
+    /**
+     * A record header at the start of a line, e.g. "[2026-12-02 10:00:00] production.ERROR: message".
+     * Group 1 is the level, group 2 the message. Anchoring to the line start keeps level names that
+     * appear inside logged text (URLs, user input, exception messages) from being counted as records.
+     */
+    public const RECORD_HEADER_PATTERN = '/^\[[^\]]*\]\s+\S+?\.(EMERGENCY|ALERT|CRITICAL|ERROR|WARNING|NOTICE|INFO|DEBUG):\s*(.*)/';
+
     protected LoggerInterface $logger;
     protected array $logCounts = [
         'error' => 0,
@@ -40,7 +48,7 @@ class LogAnalyser
             $filePath = $this->urlToFilePath($url);
 
             if (! $this->hasContent($filePath)) {
-                $filePath = $this->findLatestLogFile($url);
+                $filePath = $this->findLatestLogFile($handler);
             }
 
             if ($filePath === null || ! $this->hasContent($filePath)) {
@@ -168,52 +176,60 @@ class LogAnalyser
         return $url;
     }
 
-    protected function findLatestLogFile(string $url): ?string
+    /**
+     * Existing log files written by the channel's own file handlers: the current file and,
+     * for daily channels, its rotated files. Other files in the log directory are never included.
+     *
+     * @return array<string>
+     */
+    public function getChannelLogFiles(): array
     {
-        $filePath = $this->urlToFilePath($url);
-        $directory = dirname($filePath);
-        $basename = basename($filePath);
+        $files = [];
 
-        if (! is_dir($directory)) {
-            return null;
+        foreach ($this->getHandlers() as $handler) {
+            $files = [...$files, ...$this->getHandlerLogFiles($handler)];
         }
 
-        $files = glob($directory . '/' . pathinfo($basename, PATHINFO_FILENAME) . '-*.log');
-
-        if (empty($files)) {
-            $files = glob($directory . '/*.log');
-        }
-
-        if (empty($files)) {
-            return null;
-        }
-
-        $latestFile = null;
-        $latestTime = 0;
-
-        foreach ($files as $file) {
-            if (is_file($file)) {
-                $mtime = filemtime($file);
-                if ($mtime > $latestTime) {
-                    $latestTime = $mtime;
-                    $latestFile = $file;
-                }
-            }
-        }
-
-        return $latestFile;
+        return array_values(array_unique($files));
     }
 
-    protected function countLogLevels(string $content): void
+    /**
+     * @return array<string>
+     */
+    protected function getHandlerLogFiles($handler): array
     {
-        $this->logCounts['error'] += substr_count($content, '.ERROR');
-        $this->logCounts['info'] += substr_count($content, '.INFO');
-        $this->logCounts['warning'] += substr_count($content, '.WARNING');
-        $this->logCounts['emergency'] += substr_count($content, '.EMERGENCY');
-        $this->logCounts['alert'] += substr_count($content, '.ALERT');
-        $this->logCounts['critical'] += substr_count($content, '.CRITICAL');
-        $this->logCounts['debug'] += substr_count($content, '.DEBUG');
-        $this->logCounts['notice'] += substr_count($content, '.NOTICE');
+        if ($handler instanceof RotatingFileHandler) {
+            // Monolog's own pattern for this handler's rotated files, the one it uses to remove old ones.
+            $files = glob((new \ReflectionMethod($handler, 'getGlobPattern'))->invoke($handler));
+
+            return $files === false ? [] : array_values(array_filter($files, 'is_file'));
+        }
+
+        $url = $this->getHandlerUrl($handler);
+
+        if ($url === null) {
+            return [];
+        }
+
+        $filePath = $this->urlToFilePath($url);
+
+        return is_file($filePath) ? [$filePath] : [];
+    }
+
+    protected function findLatestLogFile($handler): ?string
+    {
+        $files = $this->getHandlerLogFiles($handler);
+
+        usort($files, fn (string $a, string $b): int => [filemtime($a), $a] <=> [filemtime($b), $b]);
+
+        return $files === [] ? null : end($files);
+    }
+
+    protected function countLogLevels(string $line): void
+    {
+        if (preg_match(self::RECORD_HEADER_PATTERN, $line, $matches) === 1) {
+            $this->logCounts[strtolower($matches[1])]++;
+        }
     }
 
     public function getLogFilePath(): ?string
@@ -229,11 +245,11 @@ class LogAnalyser
 
             $filePath = $this->urlToFilePath($url);
 
-            if (file_exists($filePath)) {
+            if (is_file($filePath)) {
                 return $filePath;
             }
 
-            $latestFile = $this->findLatestLogFile($url);
+            $latestFile = $this->findLatestLogFile($handler);
 
             if ($latestFile !== null) {
                 return $latestFile;
